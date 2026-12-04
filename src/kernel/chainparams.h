@@ -157,6 +157,8 @@ public:
         DeploymentOptions dep_opts{};
         bool fastprune{false};
         bool enforce_bip94{false};
+        std::optional<uint32_t> fixed_bits{};
+        std::optional<int64_t> fixed_subsidy{};
     };
 
     struct MainNetOptions {

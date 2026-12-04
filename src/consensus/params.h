@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace Consensus {
@@ -121,6 +122,11 @@ struct Params {
       */
     bool enforce_BIP94;
     bool fPowNoRetargeting;
+    /** Regtest only (-fixedbits): the bits every block after genesis must carry, with no retargeting and no
+     *  minimum-difficulty blocks. */
+    std::optional<uint32_t> fixed_bits;
+    /** Regtest only, with fixed_bits (-fixedsubsidy): every block's subsidy in satoshis, at every height. */
+    std::optional<int64_t> fixed_subsidy;
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const

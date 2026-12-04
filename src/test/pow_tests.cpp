@@ -4,11 +4,16 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <common/args.h>
+#include <consensus/amount.h>
 #include <pow.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
+#include <validation.h>
+
+#include <memory>
 
 #include <boost/test/unit_test.hpp>
 
@@ -208,6 +213,86 @@ BOOST_AUTO_TEST_CASE(ChainParams_TESTNET4_sanity)
 BOOST_AUTO_TEST_CASE(ChainParams_SIGNET_sanity)
 {
     sanity_check_chainparams(*m_node.args, ChainType::SIGNET);
+}
+
+BOOST_AUTO_TEST_CASE(fixed_bits_hold_at_every_height_and_gap)
+{
+    CChainParams::RegTestOptions opts;
+    opts.fixed_bits = 0x1b068db2;
+    const auto params{CChainParams::RegTest(opts)};
+    const auto& consensus{params->GetConsensus()};
+
+    std::vector<CBlockIndex> blocks(300);
+    for (int i = 0; i < 300; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = 1296688602 + i * consensus.nPowTargetSpacing;
+        blocks[i].nBits = i ? 0x1b068db2 : 0x207fffff;
+    }
+    // On time, after the gap that allows a minimum-difficulty block on plain regtest, and a week late; from
+    // genesis, mid-period, and the end of a retarget period.
+    CBlockHeader next;
+    for (const int64_t gap : {consensus.nPowTargetSpacing, 2 * consensus.nPowTargetSpacing + 1, int64_t{7 * 24 * 3600}}) {
+        for (const int tip : {0, 1, 142, 143, 299}) {
+            next.nTime = blocks[tip].nTime + gap;
+            BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[tip], &next, consensus), 0x1b068db2U);
+        }
+    }
+
+    // Only the fixed bits are permitted, at a retarget height too.
+    BOOST_CHECK(PermittedDifficultyTransition(consensus, 1, 0x207fffff, 0x1b068db2));
+    BOOST_CHECK(PermittedDifficultyTransition(consensus, 144, 0x1b068db2, 0x1b068db2));
+    BOOST_CHECK(!PermittedDifficultyTransition(consensus, 2, 0x1b068db2, 0x207fffff));
+    BOOST_CHECK(!PermittedDifficultyTransition(consensus, 144, 0x1b068db2, 0x1b068db1));
+
+    // Plain regtest still takes a minimum-difficulty block after the gap.
+    const auto plain{CChainParams::RegTest()};
+    next.nTime = blocks[5].nTime + 2 * consensus.nPowTargetSpacing + 1;
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[5], &next, plain->GetConsensus()), 0x207fffffU);
+}
+
+BOOST_AUTO_TEST_CASE(fixed_subsidy_holds_past_every_halving)
+{
+    CChainParams::RegTestOptions opts;
+    opts.fixed_bits = 0x1b068db2;
+    opts.fixed_subsidy = 312'500'000;
+    const auto params{CChainParams::RegTest(opts)};
+    for (const int height : {0, 1, 149, 150, 151, 4'950, 13'440'000}) {
+        BOOST_CHECK_EQUAL(GetBlockSubsidy(height, params->GetConsensus()), CAmount{312'500'000});
+    }
+    const auto plain{CChainParams::RegTest()};
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(150, plain->GetConsensus()), 25 * COIN);
+}
+
+BOOST_AUTO_TEST_CASE(fixed_options_are_read_and_checked)
+{
+    const auto with{[](std::vector<std::pair<std::string, std::string>> settings) {
+        auto args{std::make_unique<ArgsManager>()};
+        for (const auto& [name, value] : settings) args->ForceSetArg(name, value);
+        return args;
+    }};
+
+    const auto params{CreateChainParams(*with({{"-fixedbits", "1b068db2"}, {"-fixedsubsidy", "312500000"}}), ChainType::REGTEST)};
+    BOOST_CHECK_EQUAL(*params->GetConsensus().fixed_bits, 0x1b068db2U);
+    BOOST_CHECK_EQUAL(*params->GetConsensus().fixed_subsidy, CAmount{312'500'000});
+    BOOST_CHECK(!CreateChainParams(*with({}), ChainType::REGTEST)->GetConsensus().fixed_bits);
+
+    const std::vector<std::pair<std::vector<std::pair<std::string, std::string>>, std::string>> refused{
+        {{{"-fixedbits", "1b068db"}}, "-fixedbits must be 8 hex digits, not '1b068db'."},
+        {{{"-fixedbits", "1b068dbz"}}, "-fixedbits must be 8 hex digits, not '1b068dbz'."},
+        {{{"-fixedbits", "00000000"}}, "-fixedbits=00000000 is not a valid compact target."},
+        {{{"-fixedbits", "1b868db2"}}, "-fixedbits=1b868db2 is not a valid compact target."},
+        {{{"-fixedbits", "2100ffff"}}, "-fixedbits=2100ffff is easier than regtest's proof-of-work limit."},
+        {{{"-fixedsubsidy", "312500000"}}, "-fixedsubsidy is taken only with -fixedbits."},
+        {{{"-fixedbits", "1b068db2"}, {"-fixedsubsidy", "-1"}}, "-fixedsubsidy must be a number of satoshis, not '-1'."},
+    };
+    for (const auto& [settings, reason] : refused) {
+        BOOST_CHECK_EXCEPTION(CreateChainParams(*with(settings), ChainType::REGTEST), std::runtime_error, HasReason(reason));
+    }
+    for (const auto chain : {ChainType::MAIN, ChainType::TESTNET4, ChainType::SIGNET}) {
+        BOOST_CHECK_EXCEPTION(CreateChainParams(*with({{"-fixedbits", "1b068db2"}}), chain), std::runtime_error,
+                              HasReason("-fixedbits and -fixedsubsidy are taken only on regtest."));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

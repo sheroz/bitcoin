@@ -6,7 +6,9 @@
 #include <chainparams.h>
 
 #include <chainparamsbase.h>
+#include <arith_uint256.h>
 #include <common/args.h>
+#include <consensus/amount.h>
 #include <consensus/params.h>
 #include <deploymentinfo.h>
 #include <tinyformat.h>
@@ -18,6 +20,7 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -120,6 +123,33 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
 
+    if (const auto text{args.GetArg("-fixedbits")}) {
+        const auto bits{text->size() == 8 && IsHex(*text) ? ToIntegral<uint32_t>(*text, 16) : std::nullopt};
+        if (!bits) {
+            throw std::runtime_error(strprintf("-fixedbits must be 8 hex digits, not '%s'.", *text));
+        }
+        bool negative, overflow;
+        arith_uint256 target;
+        target.SetCompact(*bits, &negative, &overflow);
+        if (negative || overflow || target == 0 || target.GetCompact() != *bits) {
+            throw std::runtime_error(strprintf("-fixedbits=%s is not a valid compact target.", *text));
+        }
+        if (target > UintToArith256(CChainParams::RegTest()->GetConsensus().powLimit)) {
+            throw std::runtime_error(strprintf("-fixedbits=%s is easier than regtest's proof-of-work limit.", *text));
+        }
+        options.fixed_bits = *bits;
+    }
+    if (const auto text{args.GetArg("-fixedsubsidy")}) {
+        if (!options.fixed_bits) {
+            throw std::runtime_error("-fixedsubsidy is taken only with -fixedbits.");
+        }
+        const auto sats{ToIntegral<int64_t>(*text)};
+        if (!sats || !MoneyRange(*sats)) {
+            throw std::runtime_error(strprintf("-fixedsubsidy must be a number of satoshis, not '%s'.", *text));
+        }
+        options.fixed_subsidy = *sats;
+    }
+
     HandleDeploymentArgs(args, options.dep_opts);
 }
 
@@ -132,6 +162,9 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
 {
+    if (chain != ChainType::REGTEST && (args.IsArgSet("-fixedbits") || args.IsArgSet("-fixedsubsidy"))) {
+        throw std::runtime_error("-fixedbits and -fixedsubsidy are taken only on regtest.");
+    }
     switch (chain) {
     case ChainType::MAIN: {
         auto opts = CChainParams::MainNetOptions{};
